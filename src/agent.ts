@@ -177,30 +177,50 @@ export async function toolScanSolanaCandidates(goal: string, apiKey?: string) {
 }
 
 export async function toolVerifySolanaAuthority(mint: string, rpcs: string[]) {
-  for (const rpc of [...rpcs, "https://api.mainnet-beta.solana.com"]) {
-    try {
-      const res = await fetch(rpc, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": UA },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [mint, { encoding: "jsonParsed" }] }),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (!res.ok) continue;
-      const d: any = await res.json();
-      const info = d?.result?.value?.data?.parsed?.info;
-      if (info) {
-        return {
-          verified: true,
-          rpcSource: new URL(rpc).hostname,
-          mintAuthority: info.mintAuthority || null,
-          freezeAuthority: info.freezeAuthority || null,
-          mintAuthorityRevoked: !info.mintAuthority,
-          freezeAuthorityRevoked: !info.freezeAuthority,
-          decimals: info.decimals ?? null,
-          supply: info.supply ?? null,
-        };
-      }
-    } catch {}
+  const rpcTask = (async () => {
+    for (const rpc of [...rpcs, "https://api.mainnet-beta.solana.com"]) {
+      try {
+        const res = await fetch(rpc, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": UA },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [mint, { encoding: "jsonParsed" }] }),
+          signal: AbortSignal.timeout(2800),
+        });
+        if (!res.ok) continue;
+        const d: any = await res.json();
+        const info = d?.result?.value?.data?.parsed?.info;
+        if (info) {
+          return {
+            verified: true,
+            rpcSource: new URL(rpc).hostname,
+            mintAuthority: info.mintAuthority || null,
+            freezeAuthority: info.freezeAuthority || null,
+            mintAuthorityRevoked: !info.mintAuthority,
+            freezeAuthorityRevoked: !info.freezeAuthority,
+            decimals: info.decimals ?? null,
+            supply: info.supply ?? null,
+          };
+        }
+      } catch {}
+    }
+    return null;
+  })();
+
+  const rcTask = fetchJsonSafe(`https://api.rugcheck.xyz/v1/tokens/${encodeURIComponent(mint)}/report`, {}, 2800);
+  const [rpcRes, rcRes] = await Promise.all([rpcTask, rcTask]);
+  if (rpcRes) return rpcRes;
+  if (rcRes?.token) {
+    const t = rcRes.token;
+    return {
+      verified: true,
+      rpcSource: "solana-mainnet-via-rugcheck",
+      mintAuthority: t.mintAuthority || null,
+      freezeAuthority: t.freezeAuthority || null,
+      mintAuthorityRevoked: !t.mintAuthority,
+      freezeAuthorityRevoked: !t.freezeAuthority,
+      decimals: t.decimals ?? null,
+      supply: t.supply ?? null,
+    };
   }
   return {
     verified: false,
