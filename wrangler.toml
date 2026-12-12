@@ -1,0 +1,7 @@
+name = "geckosentinel-agent"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+SOLANA_RPC_PRIMARY = "https://solana-rpc.publicnode.com"
+SOLANA_RPC_FALLBACK = "https://solana.drpc.org"

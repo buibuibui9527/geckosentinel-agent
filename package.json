@@ -1,0 +1,15 @@
+{
+  "name": "geckosentinel-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Autonomous Solana Risk-Gated AI Agent & CoinGecko+Solana MCP Server with Live Multi-Step Tool Execution Trace.",
+  "scripts": {
+    "dev": "npx wrangler@3.114.17 dev",
+    "deploy": "npx wrangler@3.114.17 deploy",
+    "test": "node test/verify.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250214.0",
+    "typescript": "^5.7.3"
+  }
+}
