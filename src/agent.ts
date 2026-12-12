@@ -94,9 +94,13 @@ export async function toolScanSolanaCandidates(goal: string, apiKey?: string) {
       ? [KNOWN_SOLANA_CATALOG[explicitTicker].mint]
       : ["JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R"];
 
-  const [gtTrending, dexBatch] = await Promise.all([
-    fetchJsonSafe(`${gtBase}/networks/solana/trending_pools?page=1`, headers, 4000),
-    fetchJsonSafe(`https://api.dexscreener.com/tokens/v1/solana/${encodeURIComponent(targetMints.join(","))}`, {}, 4500),
+  const primaryMint = targetMints[0];
+  const [gtTrending, gtDirect, dexPairs] = await Promise.all([
+    !mintMatch && !explicitTicker && /trend|hot|momentum/i.test(goal)
+      ? fetchJsonSafe(`${gtBase}/networks/solana/trending_pools?page=1`, headers, 4000)
+      : Promise.resolve(null),
+    fetchJsonSafe(`${gtBase}/networks/solana/tokens/${encodeURIComponent(primaryMint)}?include=top_pools`, headers, 4500),
+    fetchJsonSafe(`https://api.dexscreener.com/token-pairs/v1/solana/${encodeURIComponent(primaryMint)}`, {}, 4500),
   ]);
 
   const candidates: Array<{
@@ -110,8 +114,7 @@ export async function toolScanSolanaCandidates(goal: string, apiKey?: string) {
     source: string;
   }> = [];
 
-  // Prefer CoinGecko Onchain trending pools if user asked for "trending" and CoinGecko returned them
-  if (!mintMatch && !explicitTicker && /trend|hot|momentum/i.test(goal) && Array.isArray(gtTrending?.data) && gtTrending.data.length > 0) {
+  if (Array.isArray(gtTrending?.data) && gtTrending.data.length > 0) {
     for (const p of gtTrending.data.slice(0, 4)) {
       const a = p.attributes || {};
       const baseId = String(p?.relationships?.base_token?.data?.id || "");
@@ -130,24 +133,37 @@ export async function toolScanSolanaCandidates(goal: string, apiKey?: string) {
     }
   }
 
-  // Fill from DexScreener live Solana liquidity pairs
-  if (candidates.length === 0 && Array.isArray(dexBatch)) {
-    const bestByMint = new Map<string, any>();
-    for (const p of dexBatch) {
-      const m = String(p?.baseToken?.address || "");
-      const liq = Number(p?.liquidity?.usd || 0);
-      if (m && (!bestByMint.has(m) || liq > Number(bestByMint.get(m)?.liquidity?.usd || 0))) {
-        bestByMint.set(m, p);
-      }
-    }
-    for (const m of targetMints) {
-      const p = bestByMint.get(m);
-      if (!p) continue;
+  // Primary CoinGecko Onchain direct token + top pool data
+  if (candidates.length === 0 && gtDirect?.data?.attributes) {
+    const a = gtDirect.data.attributes;
+    const p0 = Array.isArray(gtDirect.included) ? gtDirect.included.find((x: any) => x?.type === "pool")?.attributes : null;
+    const liq = Math.round(Number(a.total_reserve_in_usd || p0?.reserve_in_usd || 0));
+    if (liq > 0) {
       candidates.push({
-        symbol: String(p.baseToken?.symbol || "SPL"),
-        name: String(p.baseToken?.name || "Solana Token"),
-        mint: m,
-        priceUsd: Number(p.priceUsd || 0),
+        symbol: String(a.symbol || explicitTicker || "SPL"),
+        name: String(a.name || "Solana Token"),
+        mint: primaryMint,
+        priceUsd: Number(a.price_usd || p0?.base_token_price_usd || 0),
+        liquidityUsd: liq,
+        volume24hUsd: Math.round(Number(a.volume_usd?.h24 || p0?.volume_usd?.h24 || 0)),
+        change24hPct: Number(p0?.price_change_percentage?.h24 || 0),
+        source: "coingecko-onchain-token",
+      });
+    }
+  }
+
+  // Edge fallback: DexScreener Solana token-pairs v1
+  if (candidates.length === 0 && Array.isArray(dexPairs) && dexPairs.length > 0) {
+    const sorted = [...dexPairs].sort((a: any, b: any) => Number(b?.liquidity?.usd || 0) - Number(a?.liquidity?.usd || 0));
+    const p = sorted[0];
+    if (p) {
+      const isBase = String(p?.baseToken?.address || "") === primaryMint;
+      const meta = isBase ? p.baseToken : p.quoteToken || p.baseToken || {};
+      candidates.push({
+        symbol: String(meta.symbol || explicitTicker || "SPL"),
+        name: String(meta.name || "Solana Token"),
+        mint: primaryMint,
+        priceUsd: Number(p.priceUsd || (primaryMint === "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" ? 1 : 0)),
         liquidityUsd: Math.round(Number(p.liquidity?.usd || 0)),
         volume24hUsd: Math.round(Number(p.volume?.h24 || 0)),
         change24hPct: Number(p.priceChange?.h24 || 0),
