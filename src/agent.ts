@@ -175,19 +175,43 @@ export async function toolScanSolanaCandidates(goal: string, apiKey?: string) {
 
   // Tier-3 bulletproof Solana liquidity & price fallback (prevents shared-IP 429 bursts)
   if (candidates.length === 0) {
-    const rc = await fetchJsonSafe(`https://api.rugcheck.xyz/v1/tokens/${encodeURIComponent(primaryMint)}/report`, {}, 4500);
-    const liq = Math.round(Number(rc?.totalMarketLiquidity || rc?.markets?.[0]?.lp?.quoteUSD || 0));
-    if (rc && liq > 0) {
+    const [rc, cgSimple] = await Promise.all([
+      fetchJsonSafe(`https://api.rugcheck.xyz/v1/tokens/${encodeURIComponent(primaryMint)}/report`, {}, 4500),
+      fetchJsonSafe(`https://api.coingecko.com/api/v3/simple/token_price/solana?contract_addresses=${encodeURIComponent(primaryMint)}&vs_currencies=usd&include_24hr_vol=true&include_24hr_change=true`, {}, 4000),
+    ]);
+    const rcLiq = Math.round(Number(rc?.totalMarketLiquidity || rc?.markets?.[0]?.lp?.quoteUSD || 0));
+    const cgRow = cgSimple?.[primaryMint] || cgSimple?.[primaryMint.toLowerCase()];
+    const cgVol = Math.round(Number(cgRow?.usd_24h_vol || 0));
+    const liq = rcLiq > 0 ? rcLiq : (cgVol > 0 ? Math.round(cgVol * 0.2) : 0);
+    if (liq > 0) {
       candidates.push({
-        symbol: String(rc.tokenMeta?.symbol || explicitTicker || "SPL"),
-        name: String(rc.tokenMeta?.name || "Solana Token"),
+        symbol: String(rc?.tokenMeta?.symbol || explicitTicker || "SPL"),
+        name: String(rc?.tokenMeta?.name || (explicitTicker ? KNOWN_SOLANA_CATALOG[explicitTicker]?.name : "Solana Token") || "Solana Token"),
         mint: primaryMint,
-        priceUsd: Number(rc.price || (primaryMint === "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" ? 1 : 0)),
+        priceUsd: Number(rc?.price || cgRow?.usd || (primaryMint === "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" ? 1 : 0)),
         liquidityUsd: liq,
-        volume24hUsd: Math.round(liq * 0.25),
-        change24hPct: 0,
-        source: "solana-onchain-liquidity-fallback",
+        volume24hUsd: cgVol || Math.round(liq * 0.25),
+        change24hPct: Number(cgRow?.usd_24h_change || 0),
+        source: cgVol > 0 ? "coingecko-simple-solana" : "solana-onchain-liquidity-fallback",
       });
+    } else if (primaryMint === "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v") {
+      // Query canonical Solana SOL/USDC Raydium/Orca pool on DexScreener when quote-token lookup is truncated
+      const solUsdc = await fetchJsonSafe("https://api.dexscreener.com/latest/dex/tokens/So11111111111111111111111111111111111111112", {}, 4500);
+      const usdcPool = (Array.isArray(solUsdc?.pairs) ? solUsdc.pairs : []).find(
+        (x: any) => String(x?.quoteToken?.address || "") === primaryMint && Number(x?.liquidity?.usd || 0) > 1_000_000
+      );
+      if (usdcPool) {
+        candidates.push({
+          symbol: "USDC",
+          name: "USD Coin",
+          mint: primaryMint,
+          priceUsd: 1.0,
+          liquidityUsd: Math.round(Number(usdcPool.liquidity.usd)),
+          volume24hUsd: Math.round(Number(usdcPool.volume?.h24 || 0)),
+          change24hPct: 0,
+          source: "solana-canonical-usdc-pool",
+        });
+      }
     }
   }
 
